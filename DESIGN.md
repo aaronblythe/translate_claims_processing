@@ -231,7 +231,7 @@ translate_claims_processing/
 ├── backend/
 │   ├── __init__.py
 │   ├── config.py                      # Environment & GCP resource settings (loads .env.gcp)
-│   ├── models.py                      # Pydantic schemas for Gemini structured output & Firestore records
+│   ├── models.py                      # Pydantic schemas for Gemini structured output, Summary Doc & Firestore records
 │   ├── main.py                        # FastAPI endpoints & pipeline orchestrator
 │   └── services/
 │       ├── __init__.py
@@ -239,6 +239,7 @@ translate_claims_processing/
 │       ├── document_ai_service.py     # Google Cloud Document AI OCR & layout extraction
 │       ├── translation_service.py     # Cloud Translation API v3 detection, translate_document & PDF builder
 │       ├── gemini_service.py          # Gemini 3.8 Flash structured claims & medical code extraction
+│       ├── summary_document_service.py # Standardized Translation Summary Document generator (PDF & Word .docx)
 │       └── firestore_service.py       # Firebase / Cloud Firestore persistence service
 ├── frontend/
 │   ├── index.html                     # Healthcare Claims Processing & Comparison Workbench UI

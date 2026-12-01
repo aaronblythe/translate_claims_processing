@@ -121,6 +121,27 @@ def test_korean_claim_translates_hangul_and_extracts_claim():
     assert any(d["code"] == "K25.3" for d in ext["diagnoses"])
     assert any(li["procedure_code"] == "43239" for li in ext["line_items"])
 
+    # Verify Step 6: Translation Summary Document (model + PDF + .docx endpoints)
+    step6 = [s for s in data["pipeline_steps"] if s["step_number"] == 6][0]
+    assert step6["status"] == "COMPLETED"
+    assert "Summary Document" in step6["step_name"]
+
+    sum_doc = data["summary_document"]
+    assert sum_doc is not None
+    assert "Korean" in sum_doc["source_language"]
+    assert sum_doc["file_name"] == "korean_hospital_claim_receipt.pdf"
+    assert sum_doc["invoice_number"] == "AMC-KR-2026-55821"
+    assert len(sum_doc["services"]) == 5
+    assert "370,000" in sum_doc["total"]
+
+    claim_id = data["claim_id"]
+    sum_pdf = client.get(f"/api/claims/{claim_id}/summary/pdf")
+    sum_docx = client.get(f"/api/claims/{claim_id}/summary/docx")
+    assert sum_pdf.status_code == 200
+    assert sum_pdf.content.startswith(b"%PDF-")
+    assert sum_docx.status_code == 200
+    assert sum_docx.content.startswith(b"PK\x03\x04")
+
 
 def test_firestore_claims_listing():
     resp = client.get("/api/claims")

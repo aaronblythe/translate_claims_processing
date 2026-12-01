@@ -72,6 +72,19 @@ const el = {
   btnModeBoth: document.getElementById("btn-mode-both"),
   btnModePdfs: document.getElementById("btn-mode-pdfs"),
   btnModeSegments: document.getElementById("btn-mode-segments"),
+  tabBtnSummary: document.getElementById("tab-btn-summary"),
+  summaryPdfPane: document.getElementById("summary-pdf-pane"),
+  summaryTableCard: document.getElementById("summary-table-card"),
+  btnSumModeBoth: document.getElementById("btn-sum-mode-both"),
+  btnSumModePdf: document.getElementById("btn-sum-mode-pdf"),
+  btnSumModeTable: document.getElementById("btn-sum-mode-table"),
+  tbodySummaryDoc: document.getElementById("tbody-summary-doc"),
+  summarySheetSubtitle: document.getElementById("summary-sheet-subtitle"),
+  summaryPdfTitle: document.getElementById("summary-pdf-title"),
+  linkDownloadSummaryDocx: document.getElementById("link-download-summary-docx"),
+  linkOpenSummaryPdf: document.getElementById("link-open-summary-pdf"),
+  linkOpenSummaryPdfInline: document.getElementById("link-open-summary-pdf-inline"),
+  iframeSummaryPdf: document.getElementById("iframe-summary-pdf"),
   dlCloudUris: document.getElementById("dl-cloud-uris"),
   rawJsonPre: document.getElementById("raw-json-pre"),
   btnDownloadJson: document.getElementById("btn-download-json"),
@@ -476,12 +489,41 @@ function selectActiveClaim(record) {
 
   el.linkOpenOrigPdf.href = origPdfUrl;
   el.linkOpenTransPdf.href = transPdfUrl;
-  el.iframeOrigPdf.src = origPdfUrl;
-  el.iframeTransPdf.src = transPdfUrl;
+  el.iframeOrigPdf.dataset.pdfSrc = origPdfUrl;
+  el.iframeTransPdf.dataset.pdfSrc = transPdfUrl;
+  if (document.getElementById("tab-comparison")?.classList.contains("active")) {
+    el.iframeOrigPdf.src = origPdfUrl;
+    el.iframeTransPdf.src = transPdfUrl;
+    el.iframeOrigPdf.dataset.mountedUrl = origPdfUrl;
+    el.iframeTransPdf.dataset.mountedUrl = transPdfUrl;
+  } else {
+    el.iframeOrigPdf.dataset.mountedUrl = "";
+    el.iframeTransPdf.dataset.mountedUrl = "";
+  }
 
   el.thOrigLang.textContent = `Original Document Segment (${lang.language_name} / ${lang.language_code})`;
   el.segmentSearchInput.value = "";
   renderSegmentsTable(record.translation_segments || [], "");
+
+  // Summary Document Tab
+  const summaryPdfUrl = `/api/claims/${encodeURIComponent(record.claim_id)}/summary/pdf`;
+  const summaryDocxUrl = `/api/claims/${encodeURIComponent(record.claim_id)}/summary/docx`;
+  if (el.linkDownloadSummaryDocx) el.linkDownloadSummaryDocx.href = summaryDocxUrl;
+  if (el.linkOpenSummaryPdf) el.linkOpenSummaryPdf.href = summaryPdfUrl;
+  if (el.linkOpenSummaryPdfInline) el.linkOpenSummaryPdfInline.href = summaryPdfUrl;
+  if (el.iframeSummaryPdf) {
+    el.iframeSummaryPdf.dataset.pdfSrc = summaryPdfUrl;
+    if (document.getElementById("tab-summary")?.classList.contains("active")) {
+      el.iframeSummaryPdf.src = summaryPdfUrl;
+      el.iframeSummaryPdf.dataset.mountedUrl = summaryPdfUrl;
+    } else {
+      el.iframeSummaryPdf.dataset.mountedUrl = "";
+    }
+  }
+  if (el.summaryPdfTitle) {
+    el.summaryPdfTitle.textContent = `summary_${record.original_filename}`;
+  }
+  renderSummaryDocumentTable(record);
 
   // Cloud URIs & Raw JSON Tab
   renderKeyValueList(el.dlCloudUris, [
@@ -491,11 +533,156 @@ function selectActiveClaim(record) {
       "Clean English PDF GCS URI",
       record.gcs_translated_uri || "N/A (Source document is already in English)",
     ],
+    [
+      "Summary Document PDF GCS URI",
+      record.gcs_summary_pdf_uri || "Generated on demand",
+    ],
+    [
+      "Summary Document Word (.docx) GCS URI",
+      record.gcs_summary_docx_uri || "Generated on demand",
+    ],
     ["Firestore Document Path", record.firestore_doc_path],
     ["Language Detection Service", record.language_detection.detection_service],
     ["Gemini Model", "gemini-3.8-flash (Interactions API)"],
   ]);
   el.rawJsonPre.textContent = JSON.stringify(record, null, 2);
+}
+
+function renderSummaryDocumentTable(record) {
+  if (!el.tbodySummaryDoc) return;
+  const sum = record.summary_document || {};
+  const ext = record.extraction || {};
+  const pat = ext.patient || {};
+  const prov = ext.provider || {};
+  const ins = ext.insurance_policy || {};
+  const fin = ext.financials || {};
+  const lang = record.language_detection || {};
+
+  const sourceLang =
+    sum.source_language ||
+    (lang.language_name ? `${lang.language_name} (${lang.language_code})` : "Not available");
+  const fileName = sum.file_name || record.original_filename || "Not available";
+
+  if (el.summarySheetSubtitle) {
+    el.summarySheetSubtitle.textContent = `Source: ${sourceLang} • File: ${fileName}`;
+  }
+
+  const fallbackDiag =
+    (ext.diagnoses || [])
+      .map((d) => `${d.code ? d.code + " " : ""}${d.description_english || ""}`.trim())
+      .filter(Boolean)
+      .join(" / ") || "NA";
+
+  const fallbackProvider =
+    [prov.facility_name, prov.address, prov.phone].filter(Boolean).join("; ") || "Not available";
+
+  const fallbackIns =
+    [
+      ins.payer_name ? `Payer: ${ins.payer_name}` : "",
+      ins.plan_name ? `Plan: ${ins.plan_name}` : "",
+      ins.policy_or_member_id ? `Member ID: ${ins.policy_or_member_id}` : "",
+      ins.group_number ? `Group: ${ins.group_number}` : "",
+      ins.prior_authorization_number ? `Prior Auth: ${ins.prior_authorization_number}` : "",
+    ]
+      .filter(Boolean)
+      .join(" | ") || "Not available";
+
+  const topRows = [
+    ["Source Language", sourceLang],
+    ["File Name", fileName],
+    ["Page #", sum.page_number || "1"],
+    ["Invoice Number", sum.invoice_number || ins.claim_or_invoice_number || "Not available"],
+    ["Name of Patient", sum.patient_name || pat.full_name || "Not available"],
+    ["Number of Patient", sum.number_of_patients || "1"],
+    ["Date of Service", sum.date_of_service || fin.service_date_start || "Not available"],
+    ["Date of Invoice", sum.date_of_invoice || fin.service_date_end || "Not available"],
+    ["Provider Name & Address", sum.provider_name_and_address || fallbackProvider],
+    ["Provider Stamp Name & Address", sum.provider_stamp_name_and_address || prov.facility_name || "Not available"],
+    ["Diagnosis", sum.diagnosis || fallbackDiag],
+  ];
+
+  const topHtml = topRows
+    .map(
+      ([label, val]) => `
+      <tr>
+        <td class="sum-shaded">${escapeHtml(label)}</td>
+        <td colspan="3">${escapeHtml(val || "Not available")}</td>
+      </tr>
+    `
+    )
+    .join("");
+
+  const headerRowHtml = `
+    <tr>
+      <td colspan="2" class="sum-shaded">Services / Prescriptions / Name of drug</td>
+      <td class="sum-shaded">Date</td>
+      <td class="sum-shaded sum-amount">Amount</td>
+    </tr>
+  `;
+
+  const services =
+    sum.services && sum.services.length > 0
+      ? sum.services
+      : (ext.line_items || []).map((li) => ({
+          description: li.description_english,
+          date: li.service_date || "",
+          amount: li.total_charge_original || "",
+        }));
+
+  const serviceRowsHtml =
+    services.length > 0
+      ? services
+          .map(
+            (s) => `
+          <tr>
+            <td colspan="2">${escapeHtml(s.description)}</td>
+            <td>${escapeHtml(s.date)}</td>
+            <td class="sum-amount">${escapeHtml(s.amount)}</td>
+          </tr>
+        `
+          )
+          .join("")
+      : `
+        <tr>
+          <td colspan="2">Not available</td>
+          <td></td>
+          <td class="sum-amount"></td>
+        </tr>
+      `;
+
+  const footerRowsHtml = `
+    <tr>
+      <td>
+        <span class="sum-bold">Payment Status</span>
+        <span class="sum-subline">${escapeHtml(sum.payment_status || fin.payment_status || "NA")}</span>
+      </td>
+      <td>
+        <span class="sum-bold">Payment Type</span>
+        <span class="sum-subline">${escapeHtml(sum.payment_type || fin.payment_method_and_receipt || "Card")}</span>
+      </td>
+      <td class="sum-shaded">Tax</td>
+      <td class="sum-amount">${escapeHtml(sum.tax || "Not available")}</td>
+    </tr>
+    <tr>
+      <td>
+        <span class="sum-bold">Currency</span>
+        <span class="sum-subline">${escapeHtml(sum.currency || fin.original_currency || "USD")}</span>
+      </td>
+      <td></td>
+      <td class="sum-shaded">Total</td>
+      <td class="sum-amount sum-bold">${escapeHtml(sum.total || fin.total_billed_original || "Not available")}</td>
+    </tr>
+    <tr>
+      <td class="sum-shaded">Patient Responsibility or Paid by Local Carrier</td>
+      <td colspan="3">${escapeHtml(sum.patient_responsibility_or_carrier || fin.amount_paid_by_patient || "Patient Responsibility")}</td>
+    </tr>
+    <tr>
+      <td class="sum-shaded">Any other insurance related info</td>
+      <td colspan="3">${escapeHtml(sum.other_insurance_info || fallbackIns)}</td>
+    </tr>
+  `;
+
+  el.tbodySummaryDoc.innerHTML = topHtml + headerRowHtml + serviceRowsHtml + footerRowsHtml;
 }
 
 function renderSegmentsTable(segments, filterQuery) {
@@ -534,8 +721,39 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
     document.querySelectorAll(".tab-pane").forEach((pane) => {
       pane.classList.toggle("active", pane.id === targetId);
     });
+
+    // Ensure embedded PDF iframes mount after their tab container becomes visible
+    if (targetId === "tab-summary" && el.iframeSummaryPdf?.dataset.pdfSrc) {
+      if (el.iframeSummaryPdf.dataset.mountedUrl !== el.iframeSummaryPdf.dataset.pdfSrc) {
+        el.iframeSummaryPdf.src = el.iframeSummaryPdf.dataset.pdfSrc;
+        el.iframeSummaryPdf.dataset.mountedUrl = el.iframeSummaryPdf.dataset.pdfSrc;
+      }
+    } else if (targetId === "tab-comparison") {
+      if (el.iframeOrigPdf?.dataset.pdfSrc && el.iframeOrigPdf.dataset.mountedUrl !== el.iframeOrigPdf.dataset.pdfSrc) {
+        el.iframeOrigPdf.src = el.iframeOrigPdf.dataset.pdfSrc;
+        el.iframeOrigPdf.dataset.mountedUrl = el.iframeOrigPdf.dataset.pdfSrc;
+      }
+      if (el.iframeTransPdf?.dataset.pdfSrc && el.iframeTransPdf.dataset.mountedUrl !== el.iframeTransPdf.dataset.pdfSrc) {
+        el.iframeTransPdf.src = el.iframeTransPdf.dataset.pdfSrc;
+        el.iframeTransPdf.dataset.mountedUrl = el.iframeTransPdf.dataset.pdfSrc;
+      }
+    }
   });
 });
+
+// Summary Document Sub-Mode Switching
+function setSummaryMode(mode) {
+  el.btnSumModeBoth?.classList.toggle("active", mode === "both");
+  el.btnSumModePdf?.classList.toggle("active", mode === "pdf");
+  el.btnSumModeTable?.classList.toggle("active", mode === "table");
+
+  el.summaryPdfPane?.classList.toggle("hidden", mode === "table");
+  el.summaryTableCard?.classList.toggle("hidden", mode === "pdf");
+}
+
+el.btnSumModeBoth?.addEventListener("click", () => setSummaryMode("both"));
+el.btnSumModePdf?.addEventListener("click", () => setSummaryMode("pdf"));
+el.btnSumModeTable?.addEventListener("click", () => setSummaryMode("table"));
 
 // Comparison Sub-Mode Switching
 function setComparisonMode(mode) {

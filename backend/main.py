@@ -9,7 +9,7 @@ import time
 from typing import Optional
 import uuid
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -34,6 +34,7 @@ from backend.services.document_ai_service import DocumentAIService
 from backend.services.translation_service import CloudTranslationService
 from backend.services.gemini_service import GeminiClaimsService
 from backend.services.firestore_service import FirestoreClaimsService
+from backend.services.summary_document_service import SummaryDocumentService
 
 logging.basicConfig(
     level=logging.INFO,
@@ -59,13 +60,41 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def disable_static_and_api_caching(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/") or request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
 storage_service = CloudStorageService()
 docai_service = DocumentAIService()
 translation_service = CloudTranslationService()
 gemini_service = GeminiClaimsService()
 firestore_service = FirestoreClaimsService()
+summary_document_service = SummaryDocumentService()
 
 FRONTEND_DIR = BASE_DIR / "frontend"
+
+
+def _ensure_summary_document(record: ProcessedClaimRecord) -> ProcessedClaimRecord:
+    """Backfills `summary_document` on older claim records if not yet present."""
+    if record.summary_document is None:
+        record.summary_document = summary_document_service.build_summary_document(
+            original_filename=record.original_filename,
+            language_info=record.language_detection,
+            extraction=record.extraction,
+            original_text=record.original_extracted_text,
+            english_text=record.english_clean_text,
+            page_count=1,
+        )
+        stem = Path(record.original_filename).stem
+        record.gcs_summary_pdf_uri = f"gs://{GCS_BUCKET_NAME}/summaries/{record.claim_id}/summary_{stem}.pdf"
+        record.gcs_summary_docx_uri = f"gs://{GCS_BUCKET_NAME}/summaries/{record.claim_id}/Translated_{stem}_en-US.docx"
+    return record
 
 
 def execute_claims_pipeline(
@@ -263,7 +292,58 @@ def execute_claims_pipeline(
     )
 
     # -------------------------------------------------------------------------
-    # STEP 6: Store Processed Claim Record in Firebase / Cloud Firestore
+    # STEP 6: Translation Summary Document Generation (Standardized PDF & DOCX)
+    # -------------------------------------------------------------------------
+    t0 = time.perf_counter()
+    summary_doc = summary_document_service.build_summary_document(
+        original_filename=filename,
+        language_info=lang_info,
+        extraction=extraction_result,
+        original_text=original_text,
+        english_text=english_clean_text,
+        page_count=max(1, int(docai_data.get("page_count", 1))),
+    )
+    summary_pdf_bytes = summary_document_service.render_summary_pdf(summary_doc)
+    summary_docx_bytes = summary_document_service.render_summary_docx(summary_doc)
+
+    stem = Path(filename).stem
+    summary_pdf_filename = f"summary_{stem}.pdf"
+    summary_docx_filename = f"Translated_{stem}_en-US.docx"
+
+    gcs_summary_pdf_uri, _, _ = storage_service.store_pdf(
+        claim_id=claim_id,
+        filename=summary_pdf_filename,
+        pdf_bytes=summary_pdf_bytes,
+        folder="summaries",
+        language_code="en",
+        content_type="application/pdf",
+    )
+    gcs_summary_docx_uri, _, _ = storage_service.store_pdf(
+        claim_id=claim_id,
+        filename=summary_docx_filename,
+        pdf_bytes=summary_docx_bytes,
+        folder="summaries",
+        language_code="en",
+        content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    t1 = time.perf_counter()
+    pipeline_steps.append(
+        PipelineStepStatus(
+            step_number=6,
+            step_name="Translation Summary Document Generation",
+            service_used="Summary Document Builder (Standardized Claims Summary PDF & .docx)",
+            status="COMPLETED",
+            duration_ms=max(1, int((t1 - t0) * 1000)),
+            details=(
+                f"Generated standardized Translation Summary Document with {len(summary_doc.services)} service line(s), "
+                f"saved Summary PDF ({len(summary_pdf_bytes):,} bytes) and Word .docx ({len(summary_docx_bytes):,} bytes) "
+                f"to gs://{GCS_BUCKET_NAME}/summaries/{claim_id}/."
+            ),
+        )
+    )
+
+    # -------------------------------------------------------------------------
+    # STEP 7: Store Processed Claim Record in Firebase / Cloud Firestore
     # -------------------------------------------------------------------------
     t0 = time.perf_counter()
     firestore_doc_path = (
@@ -276,12 +356,15 @@ def execute_claims_pipeline(
         sample_id=sample_id,
         gcs_original_uri=gcs_original_uri,
         gcs_translated_uri=gcs_translated_uri,
+        gcs_summary_pdf_uri=gcs_summary_pdf_uri,
+        gcs_summary_docx_uri=gcs_summary_docx_uri,
         language_detection=lang_info,
         was_translated=was_translated,
         original_extracted_text=original_text,
         english_clean_text=english_clean_text,
         translation_segments=translation_segments,
         extraction=extraction_result,
+        summary_document=summary_doc,
         pipeline_steps=pipeline_steps,
         firestore_doc_path=firestore_doc_path,
     )
@@ -289,7 +372,7 @@ def execute_claims_pipeline(
     t1 = time.perf_counter()
     record.pipeline_steps.append(
         PipelineStepStatus(
-            step_number=6,
+            step_number=7,
             step_name="Persist Claim Record to Firebase / Firestore",
             service_used=f"Firebase Cloud Firestore ({FIRESTORE_COLLECTION})",
             status="COMPLETED" if fs_ok else "FALLBACK",
@@ -297,7 +380,7 @@ def execute_claims_pipeline(
             details=fs_detail,
         )
     )
-    # Update saved record with final 6th step telemetry
+    # Update saved record with final 7th step telemetry
     firestore_service.save_claim(record)
     return record
 
@@ -399,7 +482,7 @@ def process_all_samples():
 @app.get("/api/claims")
 def list_processed_claims():
     """Returns all processed claims stored in Firebase / Cloud Firestore."""
-    records = firestore_service.list_claims(limit=50)
+    records = [_ensure_summary_document(r) for r in firestore_service.list_claims(limit=50)]
     return {"claims": records}
 
 
@@ -409,7 +492,7 @@ def get_processed_claim(claim_id: str):
     record = firestore_service.get_claim(claim_id)
     if not record:
         raise HTTPException(status_code=404, detail=f"Claim '{claim_id}' not found.")
-    return record
+    return _ensure_summary_document(record)
 
 
 @app.get("/api/claims/{claim_id}/pdf/original")
@@ -454,6 +537,70 @@ def get_translated_claim_pdf(claim_id: str):
         content=pdf_bytes,
         media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{clean_filename}"'},
+    )
+
+
+@app.get("/api/claims/{claim_id}/summary/pdf")
+def get_claim_summary_pdf(claim_id: str):
+    """Streams the standardized Translation Summary Document PDF for inline UI preview."""
+    record = firestore_service.get_claim(claim_id)
+    if not record:
+        raise HTTPException(status_code=404, detail=f"Claim '{claim_id}' not found.")
+    record = _ensure_summary_document(record)
+
+    stem = Path(record.original_filename).stem
+    summary_pdf_filename = f"summary_{stem}.pdf"
+    pdf_bytes = storage_service.get_pdf_bytes(
+        claim_id=claim_id,
+        filename=summary_pdf_filename,
+        folder="summaries",
+    )
+    if not pdf_bytes:
+        pdf_bytes = summary_document_service.render_summary_pdf(record.summary_document)
+        storage_service.store_pdf(
+            claim_id=claim_id,
+            filename=summary_pdf_filename,
+            pdf_bytes=pdf_bytes,
+            folder="summaries",
+            language_code="en",
+            content_type="application/pdf",
+        )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{summary_pdf_filename}"'},
+    )
+
+
+@app.get("/api/claims/{claim_id}/summary/docx")
+def get_claim_summary_docx(claim_id: str):
+    """Downloads the standardized Translation Summary Document in Word (.docx) format."""
+    record = firestore_service.get_claim(claim_id)
+    if not record:
+        raise HTTPException(status_code=404, detail=f"Claim '{claim_id}' not found.")
+    record = _ensure_summary_document(record)
+
+    stem = Path(record.original_filename).stem
+    summary_docx_filename = f"Translated_{stem}_en-US.docx"
+    docx_bytes = storage_service.get_pdf_bytes(
+        claim_id=claim_id,
+        filename=summary_docx_filename,
+        folder="summaries",
+    )
+    if not docx_bytes:
+        docx_bytes = summary_document_service.render_summary_docx(record.summary_document)
+        storage_service.store_pdf(
+            claim_id=claim_id,
+            filename=summary_docx_filename,
+            pdf_bytes=docx_bytes,
+            folder="summaries",
+            language_code="en",
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+    return Response(
+        content=docx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{summary_docx_filename}"'},
     )
 
 

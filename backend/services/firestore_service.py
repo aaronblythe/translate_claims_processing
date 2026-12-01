@@ -145,9 +145,8 @@ class FirestoreClaimsService:
         return None
 
     def list_claims(self, limit: int = 50) -> list[ProcessedClaimRecord]:
-        """Lists processed claims ordered by `created_at` descending."""
-        cache = self._read_local_cache()
-        if self._available is not False and not cache:
+        """Lists processed claims ordered by `created_at` descending from Firestore (with local cache fallback)."""
+        if self._available is not False:
             try:
                 db = self._get_db()
                 docs = (
@@ -156,15 +155,20 @@ class FirestoreClaimsService:
                     .limit(limit)
                     .stream(timeout=4, retry=None)
                 )
+                live_cache: dict[str, dict] = {}
                 for d in docs:
                     data = d.to_dict()
                     if data and "claim_id" in data:
-                        cache[data["claim_id"]] = data
-                self._write_local_cache(cache)
+                        live_cache[data["claim_id"]] = data
+                self._write_local_cache(live_cache)
                 self._available = True
+                cache = live_cache
             except Exception as exc:
                 self._available = False
                 logger.debug("Listing claims from local mirror cache (%s)", exc)
+                cache = self._read_local_cache()
+        else:
+            cache = self._read_local_cache()
 
         records: list[ProcessedClaimRecord] = []
         for item in cache.values():

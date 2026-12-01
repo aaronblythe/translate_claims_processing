@@ -201,6 +201,55 @@ class PipelineStepStatus(BaseModel):
     details: str
 
 
+class SummaryServiceLine(BaseModel):
+    description: str = Field(description="Translated English service, prescription, or drug name")
+    date: str = Field(default="", description="Date of service for this line item (MM/DD/YYYY or YYYY-MM-DD)")
+    amount: str = Field(default="", description="Formatted line item charge amount in document currency")
+
+
+class TranslationSummaryDocument(BaseModel):
+    """
+    Standardized Translation Summary Document table matching the claims translation
+    summary template (`Source Language`, `File Name`, `Page #`, `Invoice Number`,
+    `Name of Patient`, `Number of Patient`, `Date of Service`, `Date of Invoice`,
+    `Provider Name & Address`, `Provider Stamp Name & Address`, `Diagnosis`,
+    `Services / Prescriptions / Name of drug`, `Payment Status`, `Payment Type`,
+    `Tax`, `Currency`, `Total`, `Patient Responsibility or Paid by Local Carrier`,
+    and `Any other insurance related info`).
+    """
+
+    source_language: str = Field(description="Source language and locale code, e.g. Korean (South Korea) (ko-KR)")
+    file_name: str = Field(description="Original source PDF file name")
+    page_number: str = Field(default="1", description="Page number(s) summarized")
+    invoice_number: str = Field(default="Not available", description="Invoice, statement, or receipt number")
+    patient_name: str = Field(default="Not available", description="Name of patient")
+    number_of_patients: str = Field(default="1", description="Number of patients covered on the document")
+    date_of_service: str = Field(default="Not available", description="Date(s) of service")
+    date_of_invoice: str = Field(default="Not available", description="Date of invoice / statement issue date")
+    provider_name_and_address: str = Field(
+        default="Not available", description="Provider / hospital name and full address"
+    )
+    provider_stamp_name_and_address: str = Field(
+        default="Not available", description="Provider official stamp, fiscal seal, or signature block details"
+    )
+    diagnosis: str = Field(default="NA", description="Diagnosis codes and translated descriptions")
+    services: list[SummaryServiceLine] = Field(
+        default_factory=list, description="Itemized services, prescriptions, or drugs with date and amount"
+    )
+    payment_status: str = Field(default="NA", description="Payment status such as Paid, Partially Paid, or NA")
+    payment_type: str = Field(default="NA", description="Payment method such as Card, Fund transfer, or NA")
+    tax: str = Field(default="Not available", description="Tax / VAT amount if applicable, or Not available / NA")
+    currency: str = Field(default="USD", description="Billing currency name or symbol (e.g., Won, Euro, MXN, $)")
+    total: str = Field(default="Not available", description="Total billed amount in original currency")
+    patient_responsibility_or_carrier: str = Field(
+        default="Not available", description="Patient responsibility, copay/deductible, or paid by local carrier"
+    )
+    other_insurance_info: str = Field(
+        default="Not available",
+        description="Insurance payer, policy/member ID, group number, prior authorization, or referral details",
+    )
+
+
 class ProcessedClaimRecord(BaseModel):
     claim_id: str
     created_at: str
@@ -208,11 +257,14 @@ class ProcessedClaimRecord(BaseModel):
     sample_id: Optional[str] = None
     gcs_original_uri: str
     gcs_translated_uri: Optional[str] = None
+    gcs_summary_pdf_uri: Optional[str] = None
+    gcs_summary_docx_uri: Optional[str] = None
     language_detection: LanguageDetectionInfo
     was_translated: bool
     original_extracted_text: str
     english_clean_text: str
     translation_segments: list[TranslationSegment] = Field(default_factory=list)
     extraction: ClaimExtractionResult
+    summary_document: Optional[TranslationSummaryDocument] = None
     pipeline_steps: list[PipelineStepStatus] = Field(default_factory=list)
     firestore_doc_path: str

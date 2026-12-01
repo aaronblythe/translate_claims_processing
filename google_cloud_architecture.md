@@ -22,6 +22,7 @@ flowchart TB
         subgraph StorageTier["Cloud Storage Tier (us-central1)"]
             GCS_Orig[("Google Cloud Storage\ngs://$GCS_BUCKET_NAME\nPrefix: originals/{claim_id}/")]
             GCS_Trans[("Google Cloud Storage\ngs://$GCS_BUCKET_NAME\nPrefix: translated/{claim_id}/")]
+            GCS_Sum[("Google Cloud Storage\ngs://$GCS_BUCKET_NAME\nPrefix: summaries/{claim_id}/\n(Summary PDF & .docx)")]
         end
 
         subgraph DocIntel["Document AI & Cloud Translation Tier"]
@@ -70,11 +71,13 @@ flowchart TB
 
     %% Gemini & Persistence
     Gemini -->|"6. Validated ClaimExtractionResult\n(ICD-10, CPT/HCPCS, CMS-1500 Readiness)"| CloudRun
-    CloudRun -->|"7. Persist Claim Record & Audit Trail"| Firestore
+    CloudRun -->|"7. Generate Standardized Summary Document\n(Summary PDF + Word .docx)"| GCS_Sum
+    CloudRun -->|"8. Persist Claim Record & Summary"| Firestore
 
     %% UI Comparison & Retrieval
     GCS_Orig -.->|"Stream Original PDF"| CloudRun
     GCS_Trans -.->|"Stream Translated English PDF"| CloudRun
+    GCS_Sum -.->|"Stream Summary PDF & Download .docx"| CloudRun
     Firestore -.->|"Load Claims History & Telemetry"| CloudRun
 
     %% Deployment & Security Relationships

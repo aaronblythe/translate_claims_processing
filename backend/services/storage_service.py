@@ -67,9 +67,10 @@ class CloudStorageService:
         pdf_bytes: bytes,
         folder: str = "originals",
         language_code: str = "unknown",
+        content_type: str = "application/pdf",
     ) -> tuple[str, bool, str]:
         """
-        Stores a PDF in GCS (`gs://{bucket}/{folder}/{claim_id}/{filename}`) and
+        Stores a document in GCS (`gs://{bucket}/{folder}/{claim_id}/{filename}`) and
         always saves a local mirror copy for fast streaming in the UI.
         Returns (gcs_uri, uploaded_to_remote_gcs, status_detail).
         """
@@ -102,7 +103,7 @@ class CloudStorageService:
                 "language_code": language_code,
                 "project": self.project_id,
             }
-            blob.upload_from_string(pdf_bytes, content_type="application/pdf", timeout=10, retry=None)
+            blob.upload_from_string(pdf_bytes, content_type=content_type, timeout=10, retry=None)
             return (
                 gcs_uri,
                 True,
@@ -124,16 +125,20 @@ class CloudStorageService:
         if local_path.exists():
             return local_path.read_bytes()
 
+        if self._bucket_available is False:
+            return None
+
         object_name = f"{folder}/{claim_id}/{safe_name}"
         try:
             client = self._get_client()
             bucket = client.bucket(self.bucket_name)
             blob = bucket.blob(object_name)
-            if blob.exists():
-                data = blob.download_as_bytes(timeout=30)
+            if blob.exists(timeout=4, retry=None):
+                data = blob.download_as_bytes(timeout=10, retry=None)
                 local_path.parent.mkdir(parents=True, exist_ok=True)
                 local_path.write_bytes(data)
                 return data
         except Exception as exc:
+            self._bucket_available = False
             logger.warning("Failed to fetch %s from GCS: %s", object_name, exc)
         return None
