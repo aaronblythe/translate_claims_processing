@@ -14,6 +14,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 from google.api_core.client_options import ClientOptions
 from google.cloud import translate_v3 as translate
+from pypdf import PdfReader, PdfWriter
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -84,23 +85,15 @@ class CloudTranslationService:
         except Exception as exc:
             return {"available": False, "parent": self.parent, "reason": str(exc)}
 
-    def translate_pdf_document(
+    def _translate_single_pdf_chunk(
         self,
-        pdf_bytes: bytes,
+        chunk_bytes: bytes,
         source_language_code: Optional[str] = None,
         target_language_code: str = "en",
     ) -> tuple[bytes, Optional[str]]:
-        """
-        Translates a PDF document directly using Google Cloud Translation Advanced (v3)
-        `translate_document` (`projects.locations.translateDocument`) as documented at:
-        https://docs.cloud.google.com/translate/docs/advanced/translate-documents
-
-        Preserves the original PDF layout, tables, styling, and formatting in-place
-        and returns `(translated_pdf_bytes, detected_language_code)`.
-        """
         client = self._get_client()
         document_input_config = translate.DocumentInputConfig(
-            content=pdf_bytes,
+            content=chunk_bytes,
             mime_type="application/pdf",
         )
         request_kwargs = {
@@ -114,7 +107,7 @@ class CloudTranslationService:
             request_kwargs["source_language_code"] = source_language_code
 
         request = translate.TranslateDocumentRequest(**request_kwargs)
-        response = client.translate_document(request=request, timeout=60)
+        response = client.translate_document(request=request, timeout=90)
         doc_translation = response.document_translation
         if not doc_translation or not doc_translation.byte_stream_outputs:
             raise RuntimeError("translate_document returned an empty byte_stream_outputs payload")
@@ -122,13 +115,115 @@ class CloudTranslationService:
         detected_lang = doc_translation.detected_language_code or source_language_code
         return translated_pdf_bytes, detected_lang
 
+    def translate_pdf_document(
+        self,
+        pdf_bytes: bytes,
+        source_language_code: Optional[str] = None,
+        target_language_code: str = "en",
+        max_pages_per_chunk: int = 15,
+    ) -> tuple[bytes, Optional[str]]:
+        """
+        Translates a PDF document directly using Google Cloud Translation Advanced (v3)
+        `translate_document` (`projects.locations.translateDocument`) as documented at:
+        https://docs.cloud.google.com/translate/docs/advanced/translate-documents
+
+        Automatically chunks multi-page PDFs (> 15 pages) to stay within the
+        synchronous 20-page API limit, translates each chunk with layout preservation,
+        and merges the translated pages back into a single PDF.
+        """
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        total_pages = len(reader.pages)
+        if total_pages <= max_pages_per_chunk:
+            return self._translate_single_pdf_chunk(
+                pdf_bytes,
+                source_language_code=source_language_code,
+                target_language_code=target_language_code,
+            )
+
+        merged_writer = PdfWriter()
+        detected_lang: Optional[str] = source_language_code
+        for start_idx in range(0, total_pages, max_pages_per_chunk):
+            chunk_writer = PdfWriter()
+            for page in reader.pages[start_idx : start_idx + max_pages_per_chunk]:
+                chunk_writer.add_page(page)
+            chunk_buf = io.BytesIO()
+            chunk_writer.write(chunk_buf)
+
+            trans_chunk_bytes, chunk_lang = self._translate_single_pdf_chunk(
+                chunk_buf.getvalue(),
+                source_language_code=source_language_code,
+                target_language_code=target_language_code,
+            )
+            if chunk_lang and not detected_lang:
+                detected_lang = chunk_lang
+
+            trans_reader = PdfReader(io.BytesIO(trans_chunk_bytes))
+            for trans_page in trans_reader.pages:
+                merged_writer.add_page(trans_page)
+
+        out_buf = io.BytesIO()
+        merged_writer.write(out_buf)
+        return out_buf.getvalue(), detected_lang
+
+    @staticmethod
+    def _strip_intake_routing_stamps(text: str) -> str:
+        """
+        Removes domestic English claims intake overlay stamps (e.g. 'Claim Detail : ...',
+        'Dcn # ...', 'Senior Complaints & Appeals Coordinator', 'DCN: ... ACCOUNTABLE')
+        so they do not mask the true language of scanned foreign medical records.
+        """
+        if not text:
+            return ""
+        cleaned_lines = []
+        stamp_patterns = [
+            r"^claim\s+detail\s*:",
+            r"^dcn\s*#",
+            r"complaints\s*&\s*appeals\s+coordinator",
+            r"^dcn:\s*\d+.*accountable",
+            r"^p\s+\d{3}-\d{3}-\d{4}$",
+        ]
+        for line in text.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            if any(re.search(pat, s, flags=re.IGNORECASE) for pat in stamp_patterns):
+                continue
+            cleaned_lines.append(s)
+        return "\n".join(cleaned_lines).strip()
+
     @staticmethod
     def _heuristic_detect(text: str) -> tuple[str, float]:
         """Fallback language heuristic if text sample is short or API is offline."""
         if re.search(r"[\uac00-\ud7a3]", text):
             return "ko", 0.99
         lower = text.lower()
-        es_markers = ["factura", "paciente", "urgencias", "diagnóstico", "médico", "aseguradora", "importe"]
+        es_markers = [
+            "factura",
+            "paciente",
+            "urgencias",
+            "diagnóstico",
+            "diagnostico",
+            "médico",
+            "medico",
+            "aseguradora",
+            "importe",
+            "cirugía",
+            "cirugia",
+            "quirúrgica",
+            "quirurgica",
+            "patología",
+            "patologia",
+            "recibo de caja",
+            "antecedentes",
+            "enfermedad",
+            "consulta",
+            "tratamiento",
+            "anestesia",
+            "fecha",
+            "nombre",
+            "identificación",
+            "identificacion",
+        ]
         fr_markers = ["hôpital", "ordonnance", "autorisation", "préalable", "assuré", "compte-rendu", "médecin"]
         es_hits = sum(1 for m in es_markers if m in lower)
         fr_hits = sum(1 for m in fr_markers if m in lower)
@@ -139,19 +234,39 @@ class CloudTranslationService:
         return "en", 0.95
 
     def detect_document_language(
-        self, text: str, docai_languages: Optional[list[dict]] = None
+        self,
+        text: str,
+        docai_languages: Optional[list[dict]] = None,
+        pdf_bytes: Optional[bytes] = None,
     ) -> LanguageDetectionInfo:
         """
         Immediately checks the document language using Google Cloud Translation API v3
-        `detect_language`, corroborated with Document AI page language signals.
+        `detect_language`, corroborated with Document AI page language signals and
+        scanned-PDF auto-detection via `translate_document` when embedded text is sparse.
         """
-        sample = (text or "").strip()[:4000]
-        # Check for Korean Hangul characters first (in case PDF font encoding varied)
-        if re.search(r"[\uac00-\ud7a3]", sample):
-            pass
+        cleaned_text = self._strip_intake_routing_stamps(text or "")
+        # Sample across beginning, middle, and end of multi-page documents
+        if len(cleaned_text) > 4500:
+            mid = len(cleaned_text) // 2
+            sample = (
+                cleaned_text[:2000]
+                + "\n"
+                + cleaned_text[max(0, mid - 1000) : mid + 1000]
+                + "\n"
+                + cleaned_text[-1000:]
+            )
+        else:
+            sample = cleaned_text[:4500]
+
+        # Check Document AI dominant page language signal across pages
+        top_docai_code = None
+        top_docai_conf = 0.0
+        if docai_languages:
+            top_docai_code = (docai_languages[0].get("language_code") or "").split("-")[0].lower()
+            top_docai_conf = float(docai_languages[0].get("confidence", 0.95))
 
         try:
-            if sample:
+            if len(sample) >= 40:
                 client = self._get_client()
                 response = client.detect_language(
                     parent=self.parent,
@@ -163,10 +278,19 @@ class CloudTranslationService:
                     top = response.languages[0]
                     code = (top.language_code or "en").split("-")[0].lower()
                     conf = round(float(top.confidence or 0.98), 4)
-                    # If Document AI detected a non-English language with higher confidence, respect it
-                    if code == "und" and docai_languages:
-                        code = docai_languages[0]["language_code"]
-                        conf = docai_languages[0]["confidence"]
+                    # If Document AI detected a non-English language across the pages, prefer it over "und"
+                    if code == "und" and top_docai_code:
+                        code = top_docai_code
+                        conf = top_docai_conf
+                    elif code == "en" and top_docai_code and top_docai_code != "en":
+                        # Verify with heuristic markers if Document AI saw predominantly non-English pages
+                        heur_code, heur_conf = self._heuristic_detect(cleaned_text)
+                        if heur_code != "en":
+                            code = heur_code
+                            conf = max(conf, heur_conf)
+                        else:
+                            code = top_docai_code
+                            conf = top_docai_conf
                     return LanguageDetectionInfo(
                         language_code=code,
                         language_name=LANGUAGE_NAMES.get(code, code.upper()),
@@ -177,18 +301,44 @@ class CloudTranslationService:
         except Exception as exc:
             logger.warning("Cloud Translation detect_language fallback: %s", exc)
 
-        if docai_languages:
-            top_docai = docai_languages[0]
-            code = top_docai["language_code"].split("-")[0].lower()
+        if top_docai_code:
             return LanguageDetectionInfo(
-                language_code=code,
-                language_name=LANGUAGE_NAMES.get(code, code.upper()),
-                confidence=float(top_docai.get("confidence", 0.95)),
-                is_english=(code == "en"),
+                language_code=top_docai_code,
+                language_name=LANGUAGE_NAMES.get(top_docai_code, top_docai_code.upper()),
+                confidence=top_docai_conf,
+                is_english=(top_docai_code == "en"),
                 detection_service="Google Cloud Document AI Language Detector",
             )
 
-        code, conf = self._heuristic_detect(sample)
+        # If text is nearly empty (e.g., scanned image-only PDF when Document AI was bypassed),
+        # probe the first page with Cloud Translation Advanced `translate_document` OCR auto-detection
+        if len(sample) < 40 and pdf_bytes:
+            try:
+                reader = PdfReader(io.BytesIO(pdf_bytes))
+                if len(reader.pages) > 0:
+                    writer = PdfWriter()
+                    for p in reader.pages[: min(2, len(reader.pages))]:
+                        writer.add_page(p)
+                    probe_buf = io.BytesIO()
+                    writer.write(probe_buf)
+                    _, detected_probe_lang = self._translate_single_pdf_chunk(
+                        probe_buf.getvalue(),
+                        source_language_code=None,
+                        target_language_code="en",
+                    )
+                    if detected_probe_lang:
+                        code = detected_probe_lang.split("-")[0].lower()
+                        return LanguageDetectionInfo(
+                            language_code=code,
+                            language_name=LANGUAGE_NAMES.get(code, code.upper()),
+                            confidence=0.98,
+                            is_english=(code == "en"),
+                            detection_service="Google Cloud Translation API v3 (translate_document OCR Auto-Detect)",
+                        )
+            except Exception as exc:
+                logger.warning("Scanned PDF language probe warning: %s", exc)
+
+        code, conf = self._heuristic_detect(sample or text or "")
         return LanguageDetectionInfo(
             language_code=code,
             language_name=LANGUAGE_NAMES.get(code, code.upper()),

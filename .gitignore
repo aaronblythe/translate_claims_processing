@@ -17,8 +17,9 @@ adc.json
 *.p12
 
 # ==============================================================================
-# Runtime Data, Local Mirrors & Firestore Cache
+# Runtime Data, Confidential Test Cases, Local Mirrors & Firestore Cache
 # ==============================================================================
+confidential_test_documents/
 data/
 *.db
 *.sqlite

@@ -170,6 +170,7 @@ def execute_claims_pipeline(
     lang_info = translation_service.detect_document_language(
         text=original_text,
         docai_languages=docai_data.get("detected_languages"),
+        pdf_bytes=pdf_bytes,
     )
     t1 = time.perf_counter()
     pipeline_steps.append(

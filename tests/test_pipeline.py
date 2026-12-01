@@ -148,3 +148,40 @@ def test_firestore_claims_listing():
     assert resp.status_code == 200
     claims = resp.json()["claims"]
     assert len(claims) >= 4
+
+
+def test_confidential_spanish_scanned_claim_detected_as_spanish():
+    """
+    Local-only regression test for gitignored multi-page scanned Spanish claims packets
+    stored in `confidential_test_documents/` (skipped when the folder is absent in public CI).
+    Verifies that >15-page scanned Spanish PDFs with English intake routing stamps are
+    accurately identified as Spanish ('es') and never misclassified as English.
+    """
+    import pytest
+    from backend.services.document_ai_service import DocumentAIService
+    from backend.services.translation_service import CloudTranslationService
+
+    conf_dir = Path(__file__).resolve().parent.parent / "confidential_test_documents"
+    conf_pdfs = sorted(conf_dir.glob("*.pdf")) if conf_dir.exists() else []
+    if not conf_pdfs:
+        pytest.skip("No local confidential test PDFs present in confidential_test_documents/")
+
+    docai_svc = DocumentAIService()
+    trans_svc = CloudTranslationService()
+
+    for pdf_path in conf_pdfs:
+        pdf_bytes = pdf_path.read_bytes()
+        docai_data = docai_svc.extract_document(pdf_bytes)
+        assert docai_data["page_count"] >= 15
+        assert len(docai_data["full_text"]) > 10000
+
+        lang_info = trans_svc.detect_document_language(
+            text=docai_data["full_text"],
+            docai_languages=docai_data.get("detected_languages"),
+            pdf_bytes=pdf_bytes,
+        )
+        assert lang_info.language_code == "es", (
+            f"Expected confidential scanned PDF {pdf_path.name} to be detected as 'es', "
+            f"got '{lang_info.language_code}'"
+        )
+        assert lang_info.is_english is False
