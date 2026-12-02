@@ -6,6 +6,7 @@ An end-to-end Google Cloud application that ingests healthcare claims PDFs (item
 
 ## Key Documentation
 - [**google_cloud_architecture.md**](google_cloud_architecture.md) — Google Cloud services architecture diagrams, runtime sequence diagram, and service-to-code inventory.
+- [**google_cloud_cost_estimate.md**](google_cloud_cost_estimate.md) — Service-by-service Google Cloud cost breakdown for **1,000**, **10,000**, and **100,000** documents.
 - [**DESIGN.md**](DESIGN.md) — Architectural Decision Records (ADRs), system diagrams, data models, and GCS security posture design.
 - [**DEPLOYMENT.md**](DEPLOYMENT.md) — Step-by-step idempotent deployment runbook (`./deploy.sh`) for local development and Google Cloud Run.
 

@@ -210,6 +210,7 @@ translate_claims_processing/
 ├── .firebaserc.example                # Template for Firebase project alias (copy to .firebaserc)
 ├── .gitignore                         # Protects .env.gcp, .firebaserc, credentials, and data/
 ├── google_cloud_architecture.md       # Dedicated Google Cloud Services Architecture Diagrams & Inventory
+├── google_cloud_cost_estimate.md      # Google Cloud Service Cost Breakdown (1K, 10K, and 100K documents)
 ├── DESIGN.md                          # Living Architecture & Design Document (ADRs, Diagrams, Schemas)
 ├── DEPLOYMENT.md                      # Step-by-step idempotent deployment & runbook guide
 ├── deploy.sh                          # Idempotent GCP provisioning, test PDF generation & Cloud Run deployment
